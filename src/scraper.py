@@ -9,6 +9,10 @@ from selenium.webdriver.support import expected_conditions as EC
 
 
 def badoo_login_and_scrape(email, password):
+    from twocaptcha import TwoCaptcha
+
+    api_key = "c1f41f9edead3997c405c3a31d00687c"
+    solver = TwoCaptcha(api_key)
     import json
 
     # Proxy details
@@ -179,8 +183,65 @@ chrome.webRequest.onAuthRequired.addListener(
             print('OTP input detected. Please provide the OTP sent to your email.')
             otp = input('Enter OTP: ')
             otp_input.send_keys(otp)
-            otp_input.send_keys(Keys.RETURN)
+            print('Entered OTP.')
+            # Try to click the Continue button after OTP
+            try:
+                continue_btn = WebDriverWait(driver, 5).until(
+                    EC.element_to_be_clickable((By.XPATH, "//button[contains(., 'Continue') or @type='submit']"))
+                )
+                continue_btn.click()
+                print("Clicked 'Continue' button after OTP.")
+            except Exception as e:
+                print("Could not find or click 'Continue' button after OTP, trying Enter key.", e)
+                otp_input.send_keys(Keys.RETURN)
             print('Submitted OTP.')
+            time.sleep(5)
+
+            # Check for captcha after OTP
+            try:
+                captcha_div = WebDriverWait(driver, 8).until(
+                    EC.presence_of_element_located((By.XPATH, "//h2[contains(text(), 'Security check')]/.."))
+                )
+                print('Captcha detected.')
+                # Find captcha image and input
+                captcha_img = captcha_div.find_element(By.TAG_NAME, 'img')
+                captcha_src = captcha_img.get_attribute('src')
+                # Download captcha image
+                import requests
+                img_data = requests.get(captcha_src).content
+                captcha_img_path = os.path.join(os.getcwd(), 'output', 'captcha.png')
+                with open(captcha_img_path, 'wb') as f:
+                    f.write(img_data)
+                print(f'Captcha image saved to {captcha_img_path}')
+                # Solve captcha using 2Captcha
+                result = solver.normal(captcha_img_path)
+                captcha_code = result['code'] if 'code' in result else result['text']
+                print(f'Captcha solution: {captcha_code}')
+                # Fill captcha input and click confirm
+                captcha_input = captcha_div.find_element(By.XPATH, ".//input[@type='text']")
+                captcha_input.send_keys(captcha_code)
+                confirm_btn = captcha_div.find_element(By.XPATH, ".//button[contains(., 'Confirm')]")
+                confirm_btn.click()
+                print('Submitted captcha and clicked Confirm.')
+                time.sleep(3)
+            except Exception as e:
+                print('No captcha detected after OTP or failed to solve:', e)
+            # Always take screenshot after OTP/captcha step
+            screenshot_path = os.path.join(os.getcwd(), 'output', 'after_otp_captcha.png')
+            try:
+                driver.save_screenshot(screenshot_path)
+                print(f'Screenshot after OTP/captcha saved to {screenshot_path}')
+            except Exception as e:
+                print(f'Failed to save screenshot after OTP/captcha: {e}')
+            # Wait for a few seconds to allow page transition after OTP
+            time.sleep(5)
+            # Always take screenshot after OTP submission
+            screenshot_path = os.path.join(os.getcwd(), 'output', 'after_otp_passkey.png')
+            try:
+                driver.save_screenshot(screenshot_path)
+                print(f'Screenshot after OTP/passkey saved to {screenshot_path}')
+            except Exception as e:
+                print(f'Failed to save screenshot after OTP/passkey: {e}')
         except Exception as e:
             print('No OTP input detected, proceeding...', e)
 
@@ -195,27 +256,30 @@ chrome.webRequest.onAuthRequired.addListener(
         except Exception:
             print('No password input detected, proceeding...')
 
-        # Wait for Encounters tab as login confirmation
-        try:
-            # Wait for Encounters tab using data-qa attribute for robustness
-            WebDriverWait(driver, 30).until(
-                EC.presence_of_element_located((By.CSS_SELECTOR, 'button[data-qa="encounters"]'))
-            )
-            print('Login successful!')
-            # Navigate to Encounters tab
+            # Handle 'Do you want to create a passkey?' modal
             try:
-                encounters_btn = WebDriverWait(driver, 10).until(
-                    EC.element_to_be_clickable((By.CSS_SELECTOR, 'button[data-qa="encounters"]'))
+                passkey_modal = WebDriverWait(driver, 8).until(
+                    EC.presence_of_element_located((By.XPATH, "//h2[contains(text(), 'Do you want to create a passkey?')]"))
                 )
-                encounters_btn.click()
-                print('Navigated to Encounters tab.')
-            except Exception as e:
-                print('Could not navigate to Encounters tab:', e)
-                return
-
+                not_now_btn = driver.find_element(By.XPATH, "//button[contains(., 'Not Now') or contains(., 'Not now')]")
+                not_now_btn.click()
+                print("Clicked 'Not Now' on passkey modal.")
+                screenshot_path = os.path.join(os.getcwd(), 'output', 'after_passkey_modal.png')
+                driver.save_screenshot(screenshot_path)
+                print(f"Screenshot after passkey modal saved to {screenshot_path}")
+            except Exception:
+                print("Passkey modal not shown, continuing to Encounters tab.")
+        # Check for login success before navigating to Encounters page
+        try:
+            # Wait for a user-specific element that only appears after login
+            WebDriverWait(driver, 20).until(
+                EC.presence_of_element_located((By.CSS_SELECTOR, 'nav, [data-qa="profile"] , [data-qa="header-profile"]'))
+            )
+            print('Login confirmed by user-specific element.')
+            driver.get('https://us1.badoo.com/en-us/encounters')
+            print('Navigated directly to Encounters page.')
             # Wait for Encounters card to load
             screenshot_path = os.path.join('output', 'after_encounters.png')
-            # Try multiple selectors and increase wait time
             card = None
             selectors = [
                 'div[aria-label="Encounters"]',
@@ -233,7 +297,6 @@ chrome.webRequest.onAuthRequired.addListener(
                     break
                 except Exception:
                     continue
-            # Always save screenshot after clicking Encounters tab
             driver.save_screenshot(screenshot_path)
             print(f'Screenshot after Encounters tab saved to {screenshot_path}')
             if card is None:
